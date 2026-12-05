@@ -203,6 +203,22 @@ function LetsBeginFill({ origin, finalText, onDone }: { origin: { x: number; y: 
   </div>;
 }
 
+/**
+ * The desktop rebuilds the focus window the moment a session starts, so a window
+ * that played the opening records it here (shared by all app windows) and the
+ * rebuilt window does not play it a second time.
+ */
+const PLAYED_KEY = "tma.lets-begin-played";
+export function markLetsBeginPlayed(sessionId: string) {
+  try { window.localStorage.setItem(PLAYED_KEY, JSON.stringify({ sessionId, at: Date.now() })); } catch { /* storage unavailable */ }
+}
+export function letsBeginRecentlyPlayed(sessionId: string) {
+  try {
+    const played = JSON.parse(window.localStorage.getItem(PLAYED_KEY) ?? "null") as { sessionId: string; at: number } | null;
+    return Boolean(played && played.sessionId === sessionId && Date.now() - played.at < 15_000);
+  } catch { return false; }
+}
+
 /** Plays the window-filling LET'S BEGIN. `from` is the GO disc, or null to start from the centre. */
 export function playLetsBeginInWindow(from: DOMRect | null, finalText: () => string) {
   if (typeof document === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;

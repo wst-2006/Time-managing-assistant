@@ -381,4 +381,59 @@ test.describe("独立专注窗口", () => {
       note: "终端键盘交互已完成。",
     });
   });
+
+  test("在专注窗点“现在开始计时”：LET'S → BEGIN 完整播完后才开始，重建后的窗口不再重播", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 360 });
+    await routeProfile(page);
+    let startedAt = 0;
+    let started = false;
+    await page.route(`${apiBase}/api/v1/focus-sessions/current-execution`, (route) => {
+      if (started) {
+        const value = snapshot("running");
+        value.phaseStartedAt = new Date(Date.now() - 2_000).toISOString();
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ session: value.session, snapshot: value }) });
+      }
+      return route.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ session: snapshot("awaiting_late_start").session, snapshot: snapshot("awaiting_late_start") }),
+    });
+    });
+    await page.route(`${apiBase}/api/v1/focus-sessions/*/skip-preparation`, async (route) => {
+      startedAt = Date.now();
+      started = true;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ session: snapshot("running").session }) });
+    });
+    await page.goto("/?focus-mini=1");
+    const start = page.getByRole("button", { name: "现在开始计时" });
+    await expect(start).toBeVisible();
+    const clickedAt = Date.now();
+    await start.click();
+    const words = new Set<string>();
+    while (Date.now() - clickedAt < 2_200) {
+      const word = await page.locator(".lets-begin-fill-word").first().textContent({ timeout: 200 }).catch(() => null);
+      if (word) words.add(word.replace(/\s+/g, ""));
+      await page.waitForTimeout(60);
+    }
+    expect([...words]).toEqual(expect.arrayContaining(["LET'S", "BEGIN"]));
+    expect(startedAt - clickedAt).toBeGreaterThanOrEqual(1_500);
+
+    // The desktop now rebuilds the window for the running session: no second opening.
+    await page.goto("/?focus-mini=1");
+    await expect(page.locator(".focus-mini-digits")).toBeVisible();
+    await page.waitForTimeout(1_000);
+    await expect(page.locator(".lets-begin-fill")).toHaveCount(0);
+  });
+
+  test("计时开始后新建的专注窗即使加载慢了几秒也会播放开场", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 360 });
+    await routeProfile(page);
+    await page.route(`${apiBase}/api/v1/focus-sessions/current-execution`, (route) => {
+      const value = snapshot("running");
+      value.phaseStartedAt = new Date(Date.now() - 6_000).toISOString();
+      value.session.id = "00000000-0000-4000-8000-000000000199";
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ session: value.session, snapshot: value }) });
+    });
+    await page.goto("/?focus-mini=1");
+    await expect(page.locator(".lets-begin-fill-word")).toBeVisible();
+  });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { playLetsBeginInWindow } from "./ui/FocusTerminal";
+import { LETS_BEGIN_WINDOW_MS, letsBeginRecentlyPlayed, markLetsBeginPlayed, playLetsBeginInWindow } from "./ui/FocusTerminal";
 import { FocusRoom } from "./ui/FocusRoom";
 import { CalendarClock, Check, Lock, Minus, PencilLine, Pin, PinOff, Play, SkipForward, Unlock, X, XCircle } from "lucide-react";
 import { formatFocusClock } from "@personal-ai/domain/focus";
@@ -362,6 +362,24 @@ export function FocusMiniWindow() {
       : phaseEnd ? `${snapshot.phase === "awaiting_late_start" ? "可开始至" : snapshot.phase === "armed" ? "开始于" : `${phaseLabel}至`} ${phaseEnd}` : phaseLabel;
   const blackRoom = snapshot?.phase === "focus";
   const readDigits = useCallback(() => document.querySelector(".focus-mini-digits")?.textContent?.trim() || "GO", []);
+  // Starting from this window: play LET'S → BEGIN → digits in full first, then start. Starting
+  // makes the desktop rebuild this window, which used to cut the opening off after "LET'S".
+  const startingRef = useRef(false);
+  const startFromWindow = useCallback((box: DOMRect) => {
+    if (startingRef.current || busy) return;
+    startingRef.current = true;
+    const sessionId = snapshot?.session?.id;
+    // "我会准时开始" before the start time only confirms; the opening plays again when the timer really starts.
+    const plannedStart = snapshot?.session?.plannedStartAt ?? snapshot?.task?.startAt ?? null;
+    const startsNow = !plannedStart || new Date(plannedStart).getTime() <= Date.now() + 2_000;
+    if (sessionId && startsNow) markLetsBeginPlayed(sessionId);
+    const played = playLetsBeginInWindow(box, readDigits);
+    setDialSpin((value) => value + 1);
+    window.setTimeout(() => {
+      void act("skip-preparation").finally(() => { startingRef.current = false; });
+    }, played ? LETS_BEGIN_WINDOW_MS : 0);
+  }, [act, busy, readDigits, snapshot?.session?.id]);
+
   // An automatic start (confirmed earlier, timer reached the start time) plays the same opening.
   const previousPhaseRef = useRef<string | null>(null);
   useEffect(() => {
@@ -369,8 +387,15 @@ export function FocusMiniWindow() {
     const previous = previousPhaseRef.current;
     previousPhaseRef.current = phase;
     if (theme !== "ink" || preparationSurface || phase !== "focus" || snapshot?.currentSegment?.position !== 0) return;
-    const justStarted = snapshot.phaseStartedAt ? Date.now() - new Date(snapshot.phaseStartedAt).getTime() < 3_000 : false;
-    if ((previous && previous !== "focus") || (!previous && justStarted)) { playLetsBeginInWindow(null, readDigits); setDialSpin((value) => value + 1); }
+    // A newly built window can take several seconds to load and read the session, so "just started"
+    // allows 15 s; markLetsBeginPlayed keeps it to one opening per session.
+    const justStarted = snapshot.phaseStartedAt ? Date.now() - new Date(snapshot.phaseStartedAt).getTime() < 15_000 : false;
+    if (snapshot?.session?.id && letsBeginRecentlyPlayed(snapshot.session.id)) return;
+    if ((previous && previous !== "focus") || (!previous && justStarted)) {
+      if (snapshot?.session?.id) markLetsBeginPlayed(snapshot.session.id);
+      playLetsBeginInWindow(null, readDigits);
+      setDialSpin((value) => value + 1);
+    }
   }, [snapshot?.phase, snapshot?.currentSegment?.position, snapshot?.phaseStartedAt, theme, readDigits]);
 
   return <main className={`focus-mini focus-theme-${theme} focus-phase-${snapshot?.phase ?? "idle"} ${ended ? "focus-mini-evaluation" : ""} ${inkFocus ? "ink-dark" : ""}`}>
@@ -439,7 +464,7 @@ export function FocusMiniWindow() {
       {quote ? <div className="focus-mini-quote" aria-label="专注提示名言"><q>{quote.text}</q><cite>{quote.source}</cite></div> : null}
       <div className="focus-mini-controls mini-keys" aria-label="专注悬浮窗操作">
         {snapshot.session.state === "awaiting_late_start" && !preparationSurface
-          ? <button type="button" className="mini-key primary" disabled={busy} onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); playLetsBeginInWindow(box, readDigits); setDialSpin((value) => value + 1); void act("skip-preparation"); }}><Play />{startActionLabel}</button>
+          ? <button type="button" className="mini-key primary" disabled={busy} onClick={(event) => startFromWindow(event.currentTarget.getBoundingClientRect())}><Play />{startActionLabel}</button>
           : ["reminded", "scheduled", "preparing", "awaiting_late_start"].includes(snapshot.session.state)
             ? <button type="button" className="mini-key primary" disabled={busy} onClick={() => void act("skip-preparation")}><Play />{startActionLabel}</button>
             : snapshot.session.state === "armed"
